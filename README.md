@@ -30,5 +30,8 @@ The standalone binary is produced at `target\release\alleye-app.exe`.
 ## Code Signing Policy
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
+- **Team roles**: Author / Reviewer / Approver — Vu Tuan Anh (`@lawlietanme`)
+- **Privacy statement**: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
 ## License
 MIT License — see [LICENSE](LICENSE).
