@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cli;
 mod engine;
 mod shell;
 mod thumbs;
@@ -1754,6 +1755,9 @@ unsafe extern "system" fn main_proc(
 }
 
 fn main() {
+    if let Some(code) = cli::try_run_cli() {
+        std::process::exit(code);
+    }
     unsafe {
         let co_ok = CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
         let hinst = GetModuleHandleW(ptr::null());

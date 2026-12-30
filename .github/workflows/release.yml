@@ -33,17 +33,18 @@ jobs:
       - name: Build release binary
         run: cargo build --release --workspace --target x86_64-pc-windows-gnu
 
-      - name: Stage unsigned executable
+      - name: Stage unsigned executables
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path staging | Out-Null
           Copy-Item "target\x86_64-pc-windows-gnu\release\alleye-app.exe" "staging\Alleye.exe" -Force
+          Copy-Item "target\x86_64-pc-windows-gnu\release\alleye-cli.exe" "staging\alleye-cli.exe" -Force
 
-      - name: Upload unsigned executable artifact
+      - name: Upload unsigned executables artifact
         uses: actions/upload-artifact@v4
         with:
           name: alleye-unsigned
-          path: staging/Alleye.exe
+          path: staging/*
           if-no-files-found: error
 
   sign-and-release:
@@ -75,11 +76,13 @@ jobs:
       - name: Package Portable ZIP
         shell: pwsh
         run: |
-          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v1.1.0" }
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v1.2.0" }
           $pkg = "Alleye-Portable-$tag-win64"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
           $exe = if (Test-Path "signed\Alleye.exe") { "signed\Alleye.exe" } else { "staging\Alleye.exe" }
+          $cli = if (Test-Path "signed\alleye-cli.exe") { "signed\alleye-cli.exe" } else { "staging\alleye-cli.exe" }
           Copy-Item $exe "$pkg\Alleye.exe" -Force
+          Copy-Item $cli "$pkg\alleye-cli.exe" -Force
           Set-Content -Path "$pkg\portable.txt" -Value "Keep this file next to Alleye.exe to store cache inside .\data\." -Encoding UTF8
           Copy-Item "README.md" "$pkg\README.md" -Force
           Compress-Archive -Path "$pkg\*" -DestinationPath "$pkg.zip" -Force

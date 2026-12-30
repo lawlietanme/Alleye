@@ -17,6 +17,21 @@ Author: **Vu Tuan Anh - base Everything Voidtool**
 - **Background System Tray & Windows AutoStart**: Closing (`X`) hides to tray; optional `AutoStart: ON/OFF` toggle launches with `--background`.
 - **Portable mode**: Keep `portable.txt` next to `Alleye.exe` to store `alleye.db` and `custom_sources.txt` inside `.\data\`.
 
+## CLI & MCP for AI Agents
+Portable releases ship with both:
+- **`Alleye.exe`** — GUI desktop app (`0% GPU`, pure Win32 GDI).
+- **`alleye-cli.exe`** — console CLI & minimal stdio MCP server (no pipe workaround needed in PowerShell).
+
+```powershell
+# Token-optimal CLI (0 idle schema tokens, compact TSV output)
+.\alleye-cli.exe --search "nas: sản phẩm" --limit 20
+.\alleye-cli.exe --stats
+.\alleye-cli.exe --search "ext:psd tết" --json --db "C:\path\to\alleye.db"
+
+# Minimal stdio MCP server (2 tools: alleye_search, alleye_stats)
+.\alleye-cli.exe --mcp
+```
+
 ## Build from Source
 Requires Rust (`stable-x86_64-pc-windows-gnu`) and MinGW/WinLibs (`windres.exe`, `dlltool.exe`):
 

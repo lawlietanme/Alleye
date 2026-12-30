@@ -202,7 +202,7 @@ pub fn set_autostart(enabled: bool) -> bool {
 pub fn show_about_dialog(hwnd: HWND) {
     let title = wide_nul("Thông tin — Alleye");
     let body = wide_nul(
-        "Alleye v1.1.1\n\
+        "Alleye v1.2.0\n\
          Tác giả: Vu Tuan Anh - base Everything Voidtool\n\n\
          Tìm kiếm tệp tốc độ cao trên PC (NTFS MFT / USN Journal)\n\
          và Synology NAS (SMB Live Sync + Incremental Refresh).\n\
