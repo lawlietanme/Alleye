@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use alleye_core::{FileIndex, SearchQuery, SearchResult, SourceId, SourceKind};
 use alleye_local::{discover_local_drives, scan_folder_parallel, scan_local_drive, ScanMethod};
 use alleye_nas::{
-    crawl_nas_share_with_progress, discover_nas_drives, refresh_nas_share, CrawlOptions,
-    NasChangeKind, NasError, NasEvent, NasShare, NasWatcher,
+    crawl_nas_share_with_progress, discover_nas_drives, discover_server_shares, refresh_nas_share,
+    CrawlOptions, NasChangeKind, NasError, NasEvent, NasShare, NasWatcher,
 };
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -589,6 +589,13 @@ impl AlleyeEngine {
                         notify(hwnd_raw);
                         break;
                     }
+                    Err(NasError::Io(ref e)) if e.raw_os_error() == Some(5) => {
+                        let _ = tx.send(WorkerMsg::NasStatus(format!(
+                            "Skipped {} (no access)",
+                            src.label
+                        )));
+                        notify(hwnd_raw);
+                    }
                     Err(e) => {
                         let _ = tx.send(WorkerMsg::SourceOffline {
                             source_id: src.id,
@@ -952,6 +959,13 @@ impl AlleyeEngine {
                         notify(hwnd_raw);
                         break;
                     }
+                    Err(NasError::Io(ref e)) if e.raw_os_error() == Some(5) => {
+                        let _ = tx.send(WorkerMsg::NasStatus(format!(
+                            "Skipped {} (no access)",
+                            src.label
+                        )));
+                        notify(hwnd_raw);
+                    }
                     Err(e) => {
                         let _ = tx.send(WorkerMsg::SourceOffline {
                             source_id: src.id,
@@ -973,10 +987,29 @@ impl AlleyeEngine {
     }
 
     pub fn add_custom_source(&mut self, raw: &str) {
-        let raw = raw.trim();
+        let raw = raw.trim().trim_end_matches(['\\', '/']);
         if raw.is_empty() {
             return;
         }
+        // If user enters a bare NAS server (e.g. \\192.168.1.10), auto-enumerate all its disk shares.
+        if let Some(tail) = raw.strip_prefix(r"\\") {
+            if !tail.contains('\\') {
+                let discovered = discover_server_shares(raw);
+                if !discovered.is_empty() {
+                    let mut added = 0usize;
+                    for sh in discovered {
+                        self.add_single_custom_source(&sh.unc_path);
+                        added += 1;
+                    }
+                    self.nas_status = format!("Added {added} shares from {raw} — click Rescan NAS.");
+                    return;
+                }
+            }
+        }
+        self.add_single_custom_source(raw);
+    }
+
+    fn add_single_custom_source(&mut self, raw: &str) {
         save_custom_source(&self.custom_sources_path, raw);
         let kind = if raw.starts_with(r"\\") {
             SourceKind::NasSmb

@@ -1,11 +1,34 @@
 //! Windows SMB discovery, staged indexing and recursive change notifications.
 
+use std::collections::HashSet;
 use std::io;
+use std::ptr;
 use windows_sys::Win32::{
     Foundation::*,
     NetworkManagement::WNet::WNetGetConnectionW,
     Storage::FileSystem::{GetDriveTypeW, GetLogicalDriveStringsW},
 };
+
+#[repr(C)]
+struct ShareInfo1 {
+    shi1_netname: *mut u16,
+    shi1_type: u32,
+    shi1_remark: *mut u16,
+}
+
+#[link(name = "netapi32")]
+extern "system" {
+    fn NetShareEnum(
+        servername: *const u16,
+        level: u32,
+        bufptr: *mut *mut u8,
+        prefmaxlen: u32,
+        entriesread: *mut u32,
+        totalentries: *mut u32,
+        resume_handle: *mut u32,
+    ) -> u32;
+    fn NetApiBufferFree(buffer: *mut core::ffi::c_void) -> u32;
+}
 
 mod crawl;
 mod watcher;
@@ -93,7 +116,87 @@ pub(crate) fn win32_search_path(path: &str) -> String {
     path.to_string()
 }
 
-/// Best effort. Unavailable mappings are omitted, never used to evict cached sources.
+fn extract_server_host(unc_path: &str) -> Option<String> {
+    let norm = unc_path.replace('/', "\\");
+    let tail = norm.strip_prefix(r"\\")?;
+    let host = tail.split('\\').next()?.trim();
+    if host.is_empty() || host == "?" || host == "." {
+        return None;
+    }
+    Some(host.to_string())
+}
+
+/// Enumerates all visible non-special disk shares hosted on an SMB/NAS server via `NetShareEnum`.
+pub fn discover_server_shares(server: &str) -> Vec<NasShare> {
+    let host = server
+        .trim()
+        .replace('/', "\\")
+        .trim_start_matches('\\')
+        .split('\\')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if host.is_empty() {
+        return Vec::new();
+    }
+    let unc_server = wide(&format!(r"\\{host}"));
+    let mut buf: *mut u8 = ptr::null_mut();
+    let mut read: u32 = 0;
+    let mut total: u32 = 0;
+    let mut resume: u32 = 0;
+
+    // STYPE_DISKTREE == 0, STYPE_SPECIAL == 0x8000_0000, MAX_PREFERRED_LENGTH == u32::MAX
+    let rc = unsafe {
+        NetShareEnum(
+            unc_server.as_ptr(),
+            1,
+            &mut buf,
+            u32::MAX,
+            &mut read,
+            &mut total,
+            &mut resume,
+        )
+    };
+    let mut out = Vec::new();
+    if !buf.is_null() {
+        if rc == 0 || rc == ERROR_MORE_DATA {
+            let entries = unsafe { std::slice::from_raw_parts(buf as *const ShareInfo1, read as usize) };
+            for ent in entries {
+                if ent.shi1_netname.is_null() {
+                    continue;
+                }
+                let is_disk = (ent.shi1_type & 0x0FFF_FFFF) == 0;
+                let is_special = (ent.shi1_type & 0x8000_0000) != 0;
+                if !is_disk || is_special {
+                    continue;
+                }
+                let mut len = 0usize;
+                unsafe {
+                    while *ent.shi1_netname.add(len) != 0 {
+                        len += 1;
+                    }
+                    let name = String::from_utf16_lossy(std::slice::from_raw_parts(ent.shi1_netname, len));
+                    if name.is_empty() || name.ends_with('$') {
+                        continue;
+                    }
+                    let unc_path = format!(r"\\{host}\{name}");
+                    out.push(NasShare {
+                        drive_letter: None,
+                        display_label: format!(r"{host}\{name}"),
+                        unc_path,
+                    });
+                }
+            }
+        }
+        unsafe {
+            NetApiBufferFree(buf as *mut core::ffi::c_void);
+        }
+    }
+    out
+}
+
+/// Best effort: discovers mapped `DRIVE_REMOTE` drives, then enumerates all additional visible
+/// SMB disk shares on each discovered NAS server so unmapped shares are indexed automatically.
 pub fn discover_nas_drives() -> Vec<NasShare> {
     const DRIVE_REMOTE: u32 = 4;
     let mut drives = vec![0u16; 128];
@@ -110,6 +213,10 @@ pub fn discover_nas_drives() -> Vec<NasShare> {
     }
 
     let mut shares = Vec::new();
+    let mut seen_unc: HashSet<String> = HashSet::new();
+    let mut servers: Vec<String> = Vec::new();
+    let mut seen_servers: HashSet<String> = HashSet::new();
+
     for root in drives.split(|&c| c == 0).filter(|s| s.len() == 3) {
         let drive = [root[0], root[1], root[2], 0];
         if unsafe { GetDriveTypeW(drive.as_ptr()) } != DRIVE_REMOTE {
@@ -130,15 +237,30 @@ pub fn discover_nas_drives() -> Vec<NasShare> {
                 if let Ok(path) = String::from_utf16(&remote[..end]) {
                     if let Ok(full) = long_unc(&path) {
                         let unc_path = full.replacen(r"\\?\UNC\", r"\\", 1);
-                        shares.push(NasShare {
-                            drive_letter: Some(letter),
-                            display_label: format!("{letter}: {unc_path}"),
-                            unc_path,
-                        });
+                        if seen_unc.insert(unc_path.to_ascii_lowercase()) {
+                            if let Some(host) = extract_server_host(&unc_path) {
+                                if seen_servers.insert(host.to_ascii_lowercase()) {
+                                    servers.push(host);
+                                }
+                            }
+                            shares.push(NasShare {
+                                drive_letter: Some(letter),
+                                display_label: format!("{letter}: {unc_path}"),
+                                unc_path,
+                            });
+                        }
                     }
                 }
             }
             break;
+        }
+    }
+
+    for host in servers {
+        for sh in discover_server_shares(&host) {
+            if seen_unc.insert(sh.unc_path.to_ascii_lowercase()) {
+                shares.push(sh);
+            }
         }
     }
     shares
@@ -166,5 +288,19 @@ mod tests {
             assert!(matches!(NasError::from(err), NasError::Disconnected(_)));
         }
         assert!(matches!(NasError::from(io::Error::from_raw_os_error(5)), NasError::Io(_)));
+    }
+
+    #[test]
+    fn extracts_server_host_from_unc() {
+        assert_eq!(
+            extract_server_host(r"\\192.168.1.10\DesignShare").as_deref(),
+            Some("192.168.1.10")
+        );
+        assert_eq!(
+            extract_server_host("//nas-box/Team_ Folder/sub").as_deref(),
+            Some("nas-box")
+        );
+        assert_eq!(extract_server_host(r"Z:\"), None);
+        assert_eq!(extract_server_host(r"\\?\UNC\nas\share"), None);
     }
 }
